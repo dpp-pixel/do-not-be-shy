@@ -6,6 +6,8 @@ export type Arrival = {
   seconds: number
   status: string
   estimated?: boolean
+  fallback?: boolean
+  basisStation?: string
 }
 
 export type StatusOnlyArrival = {
@@ -15,7 +17,8 @@ export type StatusOnlyArrival = {
   status: string
 }
 
-type ArrivalResponse = { arrivals?: Arrival[]; statusOnly?: StatusOnlyArrival[]; message?: string }
+export type ArrivalSource = 'direct' | 'neighbor' | 'unsupported' | 'empty'
+type ArrivalResponse = { arrivals?: Arrival[]; statusOnly?: StatusOnlyArrival[]; source?: ArrivalSource; message?: string }
 
 export async function getArrivals(station: string, line: string, signal?: AbortSignal) {
   const query = new URLSearchParams({ station, line })
@@ -23,5 +26,5 @@ export async function getArrivals(station: string, line: string, signal?: AbortS
   const data = await response.json() as ArrivalResponse
 
   if (!response.ok) throw new Error(data.message || '도착정보를 불러오지 못했어요.')
-  return { arrivals: data.arrivals ?? [], statusOnly: data.statusOnly ?? [] }
+  return { arrivals: data.arrivals ?? [], statusOnly: data.statusOnly ?? [], source: data.source ?? 'empty' }
 }

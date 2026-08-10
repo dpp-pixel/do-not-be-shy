@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
 import stationCatalog from './data/stations.json'
-import { getArrivals, type Arrival, type StatusOnlyArrival } from './api'
+import { getArrivals, type Arrival, type ArrivalSource, type StatusOnlyArrival } from './api'
 
 type Screen = 'home' | 'find' | 'titles' | 'pull' | 'result'
 type TrainChoice = { station: string; line: string; direction: string; lineColor: string; durationMs: number; isPractice?: boolean }
@@ -9,13 +9,12 @@ type Action = { type: 'START'; train?: TrainChoice } | { type: 'SHOW_FIND' } | {
 
 type Station = { id: string; name: string; lines: string[] }
 type Badge = { id: string; icon: string; name: string; description: string; condition: string }
+type StationSupport = Record<string, { source: Exclude<ArrivalSource, 'empty'>; checkedAt: number }>
 
 const practiceTrain: TrainChoice = { station: '연습', line: '2호선', direction: '내선순환', lineColor: '#0e7a54', durationMs: 40_000, isPractice: true }
 const initialState: State = { screen: 'home', taps: 0, startedAt: 0, ...practiceTrain }
 const realtimeSupportedLines = new Set(['1호선', '2호선', '3호선', '4호선', '5호선', '6호선', '7호선', '8호선', '9호선', '수인분당', '신분당', '경의중앙', '경춘', '경강', '서해선', '공항', 'GTX-A', '신림선', '우이신설'])
-const stations = (stationCatalog as Station[])
-  .map(station => ({ ...station, lines: station.lines.filter(line => realtimeSupportedLines.has(line)) }))
-  .filter(station => station.lines.length > 0)
+const stations = stationCatalog as Station[]
 const lineOrder = ['1호선', '2호선', '3호선', '4호선', '5호선', '6호선', '7호선', '8호선', '9호선', '인천1호선', '인천2호선', '수인분당', '신분당', '경의중앙', '경춘', '경강', '서해선', '공항', 'GTX-A', '신림선', '우이신설', '김포골드라인', '의정부', '에버라인', '자기부상']
 const availableLines = lineOrder.filter(line => stations.some(station => station.lines.includes(line)))
 const lineColors: Record<string, string> = {
@@ -28,7 +27,7 @@ const lineColors: Record<string, string> = {
 const colorForLine = (line: string) => lineColors[line] ?? '#0e7a54'
 const stationNameWithSuffix = (name: string) => name.endsWith('역') ? name : `${name}역`
 const displayLineName = (line: string) => line === '공항' ? '공항철도' : line
-const displayLines = (lines: string[]) => lines.map(displayLineName).join(' · ')
+const displayLineWithSupport = (line: string) => `${displayLineName(line)}${realtimeSupportedLines.has(line) ? '' : ' · 미지원'}`
 const milestones: Record<number, string> = {
   50: '열차가 아주 미세하게 움직인 것 같습니다.',
   100: '열차가 당신의 재촉을 감지했습니다.',
@@ -48,6 +47,13 @@ const badges: Badge[] = [
 const readStringList = (key: string) => {
   try { return JSON.parse(localStorage.getItem(key) || '[]') as string[] } catch { return [] }
 }
+const readStationSupport = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem('dangyeocheol-station-support') || '{}') as StationSupport
+    const fresh = Object.fromEntries(Object.entries(saved).filter(([, value]) => Date.now() - value.checkedAt < 24 * 60 * 60 * 1000))
+    return fresh as StationSupport
+  } catch { return {} }
+}
 
 function reducer(state: State, action: Action): State {
   if (action.type === 'START') {
@@ -62,7 +68,7 @@ function reducer(state: State, action: Action): State {
   return state
 }
 
-const formatArrival = (seconds: number) => seconds <= 10 ? '잠시 후 도착' : seconds < 60 ? `${seconds}초` : `${Math.floor(seconds / 60)}분 ${seconds % 60}초`
+const formatArrival = (seconds: number) => seconds <= 15 ? '잠시 후 도착' : seconds < 60 ? `${seconds}초` : `${Math.floor(seconds / 60)}분 ${seconds % 60}초`
 const formatSeconds = (ms: number) => formatArrival(Math.ceil(ms / 1000))
 const formatPulled = (taps: number) => (taps / 1000).toFixed(3)
 const titleTiers = [
@@ -93,16 +99,31 @@ function App() {
   const [arrivalClock, setArrivalClock] = useState(Date.now())
   const [newBadgeIds, setNewBadgeIds] = useState<string[]>([])
   const [newTitleThresholds, setNewTitleThresholds] = useState<number[]>([])
+  const [stationSupport, setStationSupport] = useState<StationSupport>(readStationSupport)
   const lineFiltersRef = useRef<HTMLDivElement>(null)
   const savedRef = useRef(false)
   const remaining = state.screen === 'pull' ? Math.max(0, state.durationMs - (now - state.startedAt)) : 0
   const selectedStationForApi = stations.find(station => station.id === selectedStationId)
   const selectedLineForApi = selectedStationForApi ? (selectedLine === '전체' ? selectedStationForApi.lines[0] : selectedLine) : ''
+  const supportKey = (station: Station, line: string) => `${station.id}|${line}`
+  const supportFor = (station: Station, line: string) => stationSupport[supportKey(station, line)]?.source
+  const displayStationLines = (station: Station) => station.lines.map(line => {
+    if (!realtimeSupportedLines.has(line)) return `${displayLineName(line)} · 미지원`
+    const source = supportFor(station, line)
+    return `${displayLineName(line)}${source === 'neighbor' ? ' · 인접 역 추정' : source === 'unsupported' ? ' · 직접 미지원' : ''}`
+  }).join(' / ')
 
   useEffect(() => {
     if (state.screen !== 'find' || !selectedStationForApi || !selectedLineForApi) {
       setArrivals([])
       setStatusOnlyArrivals([])
+      setArrivalError('')
+      return
+    }
+    if (!realtimeSupportedLines.has(selectedLineForApi)) {
+      setArrivals([])
+      setStatusOnlyArrivals([])
+      setArrivalLoading(false)
       setArrivalError('')
       return
     }
@@ -116,6 +137,14 @@ function App() {
           const fetchedAt = Date.now()
           setArrivals(result.arrivals)
           setStatusOnlyArrivals(result.statusOnly)
+          if (result.source !== 'empty') {
+            const source = result.source
+            setStationSupport(previous => {
+              const next = { ...previous, [supportKey(selectedStationForApi, selectedLineForApi)]: { source, checkedAt: fetchedAt } }
+              localStorage.setItem('dangyeocheol-station-support', JSON.stringify(next))
+              return next
+            })
+          }
           setArrivalFetchedAt(fetchedAt)
           setArrivalClock(fetchedAt)
         })
@@ -240,20 +269,22 @@ function App() {
       <label className="search-box"><span>⌕</span><input value={query} onChange={event => { setQuery(event.target.value); setSelectedStationId(null) }} placeholder="역 이름 검색" autoFocus /><button className={query ? '' : 'hidden'} onClick={() => setQuery('')} aria-label="검색어 지우기">×</button></label>
       <div className="line-filter-wrap">
         <button className="filter-scroll filter-scroll-left" onClick={() => lineFiltersRef.current?.scrollBy({ left: -220, behavior: 'smooth' })} aria-label="이전 호선 보기">‹</button>
-        <div className="line-filters" ref={lineFiltersRef} aria-label="호선 필터">{['전체', ...availableLines].map(line => <button key={line} className={selectedLine === line ? 'line-filter active' : 'line-filter'} onClick={() => { setSelectedLine(line); setSelectedStationId(null) }}><span style={{ background: line === '전체' ? 'currentColor' : colorForLine(line) }} />{line === '전체' ? '전체' : displayLineName(line)}</button>)}</div>
+        <div className="line-filters" ref={lineFiltersRef} aria-label="호선 필터">{['전체', ...availableLines].map(line => <button key={line} className={`${selectedLine === line ? 'line-filter active' : 'line-filter'} ${line !== '전체' && !realtimeSupportedLines.has(line) ? 'unsupported' : ''}`} onClick={() => { setSelectedLine(line); setSelectedStationId(null) }}><span style={{ background: line === '전체' ? 'currentColor' : colorForLine(line) }} />{line === '전체' ? '전체' : displayLineWithSupport(line)}</button>)}</div>
         <button className="filter-scroll filter-scroll-right" onClick={() => lineFiltersRef.current?.scrollBy({ left: 220, behavior: 'smooth' })} aria-label="다음 호선 보기">›</button>
       </div>
-      {!query && visibleRecentStations.length > 0 && <section className="recent"><h2>최근 찾은 역 · 최대 5개</h2><div className="recent-list">{visibleRecentStations.map(station => <button className="recent-chip" key={station.id} onClick={() => setSelectedStationId(station.id)}><span style={{ background: colorForLine(selectedLine === '전체' ? station.lines[0] : selectedLine) }} />{station.name}역</button>)}</div></section>}
-      {!selectedStation && <section className="station-list"><div className="station-list-heading"><h2>{query || selectedLine !== '전체' ? `검색 결과 · ${filteredStations.length}개` : `실시간 지원 역 · ${stations.length}개`}</h2><span>↕ 바를 드래그해 탐색</span></div><div className="station-results-scroll">{results.map(station => <button className="station-item" key={station.id} onClick={() => setSelectedStationId(station.id)}><span className="station-line" style={{ background: colorForLine(selectedLine === '전체' ? station.lines[0] : selectedLine) }} /> <span className="station-name"><b>{stationNameWithSuffix(station.name)}</b><small>{displayLines(station.lines)}</small></span><span className="chevron">›</span></button>)}{results.length === 0 && <div className="empty-state"><b>조건에 맞는 역이 없어요</b><p>실시간 정보를 지원하는 역만 표시하고 있어요.</p><button onClick={() => { setQuery(''); setSelectedLine('전체') }}>필터 초기화</button></div>}</div></section>}
+      {!query && visibleRecentStations.length > 0 && <section className="recent"><h2>최근 찾은 역 · 최대 5개</h2><div className="recent-list">{visibleRecentStations.map(station => <button className="recent-chip" key={station.id} onClick={() => setSelectedStationId(station.id)}><span style={{ background: colorForLine(selectedLine === '전체' ? station.lines[0] : selectedLine) }} />{stationNameWithSuffix(station.name)}</button>)}</div></section>}
+      {!selectedStation && <section className="station-list"><div className="station-list-heading"><h2>{query || selectedLine !== '전체' ? `검색 결과 · ${filteredStations.length}개` : `전체 수도권 역 · ${stations.length}개`}</h2><span>↕ 바를 드래그해 탐색</span></div><div className="station-results-scroll">{results.map(station => { const supported = station.lines.some(line => realtimeSupportedLines.has(line)); const neighborBased = station.lines.some(line => supportFor(station, line) === 'neighbor'); const stationUnsupported = station.lines.some(line => supportFor(station, line) === 'unsupported'); return <button className={`station-item ${supported ? '' : 'unsupported'}`} key={station.id} onClick={() => setSelectedStationId(station.id)}><span className="station-line" style={{ background: colorForLine(selectedLine === '전체' ? station.lines[0] : selectedLine) }} /> <span className="station-name"><b>{stationNameWithSuffix(station.name)}{!supported || stationUnsupported ? <em>실시간 미지원</em> : neighborBased ? <em>인접 역 추정</em> : null}</b><small>{displayStationLines(station)}</small></span><span className="chevron">›</span></button> })}{results.length === 0 && <div className="empty-state"><b>조건에 맞는 역이 없어요</b><p>역 이름이나 호선 필터를 바꿔보세요.</p><button onClick={() => { setQuery(''); setSelectedLine('전체') }}>필터 초기화</button></div>}</div></section>}
       {selectedStation && (() => {
         const chosenLine = selectedLine === '전체' ? selectedStation.lines[0] : selectedLine
+        const lineSupported = realtimeSupportedLines.has(chosenLine)
         const hasAnyArrival = arrivals.length > 0 || statusOnlyArrivals.length > 0
         return <section className="train-picker">
           <button className="change-station" onClick={() => setSelectedStationId(null)}>‹ 다른 역 선택</button>
-          <div className="selected-station"><span style={{ background: colorForLine(chosenLine) }}>{chosenLine.replace('호선', '').slice(0, 2)}</span><div><h2>{stationNameWithSuffix(selectedStation.name)}</h2><p>{displayLines(selectedStation.lines)}</p></div></div>
-          {selectedStation.lines.length > 1 && <div className="station-line-picker" aria-label="조회할 노선">{selectedStation.lines.map(line => <button key={line} className={chosenLine === line ? 'active' : ''} onClick={() => setSelectedLine(line)}><span style={{ background: colorForLine(line) }} />{displayLineName(line)}</button>)}</div>}
-          <p className="live-notice">● 실시간 감소 중 · 15초마다 위치 보정</p><h3>어느 열차를 기다리세요?</h3>
-          {arrivalLoading ? <div className="arrival-state"><b>열차 위치 확인 중…</b><p>서울시 관제망에 살짝 물어보고 있어요.</p></div>
+          <div className="selected-station"><span style={{ background: colorForLine(chosenLine) }}>{chosenLine.replace('호선', '').slice(0, 2)}</span><div><h2>{stationNameWithSuffix(selectedStation.name)}</h2><p>{displayStationLines(selectedStation)}</p></div></div>
+          {selectedStation.lines.length > 1 && <div className="station-line-picker" aria-label="조회할 노선">{selectedStation.lines.map(line => <button key={line} className={`${chosenLine === line ? 'active' : ''} ${realtimeSupportedLines.has(line) ? '' : 'unsupported'}`} onClick={() => setSelectedLine(line)}><span style={{ background: colorForLine(line) }} />{displayLineWithSupport(line)}</button>)}</div>}
+          <p className={lineSupported && supportFor(selectedStation, chosenLine) !== 'unsupported' ? 'live-notice' : 'unsupported-notice'}>{lineSupported ? supportFor(selectedStation, chosenLine) === 'neighbor' ? '● 인접 역 정보로 추정 중 · 15초마다 재확인' : supportFor(selectedStation, chosenLine) === 'unsupported' ? '● 이 역의 직접 정보 미지원 · 인접 역 확인 중' : '● 실시간 감소 중 · 15초마다 위치 보정' : '실시간 정보 미지원 노선'}</p><h3>{lineSupported ? '어느 열차를 기다리세요?' : '아직 이 열차는 당길 수 없어요'}</h3>
+          {!lineSupported ? <div className="arrival-state unsupported"><b>{displayLineName(chosenLine)}은 실시간 정보를 받지 못해요</b><p>역은 검색할 수 있지만 열차 도착정보는 제공되지 않습니다. 환승역이라면 위에서 지원 노선을 선택해 주세요.</p></div>
+            : arrivalLoading ? <div className="arrival-state"><b>열차 위치 확인 중…</b><p>서울시 관제망에 살짝 물어보고 있어요.</p></div>
             : arrivalError && !hasAnyArrival ? <div className="arrival-state error"><b>도착정보를 못 불러왔어요</b><p>{arrivalError}</p><button onClick={() => setArrivalRetry(value => value + 1)}>다시 불러오기</button></div>
             : !hasAnyArrival ? <div className="arrival-state"><b>지금 표시할 열차가 없어요</b><p>서울시 API 제공 범위 밖이거나 운행 정보가 없는 역일 수 있어요. 환승역이라면 위에서 다른 노선을 눌러보세요.</p></div>
             : (['상행', '하행'] as const).map(bound => {
@@ -262,9 +293,9 @@ function App() {
               const visibleStatusOnly = boundStatusOnly.slice(0, Math.max(0, 2 - boundArrivals.length))
               const count = boundArrivals.length + visibleStatusOnly.length
               return <div className="bound-group" key={bound}><div className="bound-title"><b>{bound}</b><span>확인된 열차 {count}개</span></div>
-                {boundArrivals.map(arrival => <button className="train-card" key={arrival.id} onClick={() => chooseTrain(selectedStation, arrival, chosenLine)}><div><span className="train-order">{arrival.order === 1 ? '가장 가까운 열차' : '다음 열차'}{arrival.estimated ? ' · 역간 2분 추정' : ''}</span><b>{arrival.direction}</b><small>{arrival.status}</small></div><strong>{arrival.estimated && liveArrivalSeconds(arrival) > 10 ? '약 ' : ''}{formatArrival(liveArrivalSeconds(arrival))}</strong><span className="chevron">›</span></button>)}
+                {boundArrivals.map(arrival => <button className="train-card" key={arrival.id} onClick={() => chooseTrain(selectedStation, arrival, chosenLine)}><div><span className="train-order">{arrival.order === 1 ? '가장 가까운 열차' : '다음 열차'}{arrival.fallback ? ` · ${arrival.basisStation}역 기준 추정` : arrival.estimated ? ` · 역간 ${chosenLine === '공항' ? 3 : 2}분 추정` : ''}</span><b>{arrival.direction}</b><small>{arrival.status}</small></div><strong>{arrival.estimated && liveArrivalSeconds(arrival) > 15 ? '약 ' : ''}{formatArrival(liveArrivalSeconds(arrival))}</strong><span className="chevron">›</span></button>)}
                 {visibleStatusOnly.map(arrival => <div className="train-card train-card-status" key={arrival.id}><div><span className="train-order">운행 정보 확인</span><b>{arrival.direction}</b><small>{arrival.status}</small></div><strong>시간 미제공</strong></div>)}
-                {count === 0 && <p className="no-bound-train">현재 API에 잡힌 {bound} 열차가 없어요.</p>}
+                {count === 0 && <p className="no-bound-train">{bound} 열차가 레이더 밖으로 도망갔어요. 잠시 후 다시 잡아볼게요.</p>}
               </div>
             })}
         </section>
@@ -327,7 +358,7 @@ function App() {
     <header className="appbar">
       <button className="icon-btn" onClick={() => dispatch({ type: 'HOME' })} aria-label="처음으로">‹</button>
       <div className="station"><b>{stationNameWithSuffix(state.station)}</b><small>{displayLineName(state.line)} · {state.direction}</small></div>
-      <span className="pill pill-live">{state.isPractice ? '연습 중' : 'Mock 정보'}</span>
+      <span className="pill pill-live">{state.isPractice ? '연습 중' : '실시간 열차'}</span>
     </header>
     <section className="arrival">
       <p>실제 도착까지</p><strong>{formatSeconds(remaining)}</strong>
