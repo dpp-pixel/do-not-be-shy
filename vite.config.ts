@@ -51,8 +51,9 @@ function subwayApi(apiKey: string): Plugin {
           const stationCount = status.match(/\[?(\d+)\]?번째 전역/)?.[1]
           const minuteCount = status.match(/(\d+)분(?:\s*\d+초)?\s*후/)?.[1]
           const isCurrentStation = status.includes(`${baseStation} 도착`) || /진입|도착 임박/.test(status)
+          const hasDepartedCurrentStation = status.includes(`${baseStation} 출발`)
           const estimatedSeconds = isCurrentStation ? 10
-            : status.includes('전역 도착') ? 120
+            : /전역 (도착|출발)/.test(status) ? 120
             : stationCount ? Number(stationCount) * 120
             : minuteCount ? Number(minuteCount) * 60
             : 0
@@ -68,9 +69,10 @@ function subwayApi(apiKey: string): Plugin {
             seconds,
             status,
             estimated,
+            hasDepartedCurrentStation,
           }
         })
-        .filter((item: any) => item.seconds > 0)
+        .filter((item: any) => item.seconds > 0 && !item.hasDepartedCurrentStation)
         .sort((a: any, b: any) => a.seconds - b.seconds)
 
       const arrivals = (['상행', '하행'] as const).flatMap(bound =>
@@ -78,7 +80,13 @@ function subwayApi(apiKey: string): Plugin {
       )
       const estimatedIds = new Set(parsed.filter((item: any) => item.estimated).map((item: any) => item.id))
       const statusOnlyCandidates = (payload.realtimeArrivalList ?? [])
-        .filter((item: any) => (lineNames[String(item.subwayId)] ?? item.trainLineNm?.split(' ')[0]) === requestedLine && Number(item.barvlDt || 0) <= 0 && !estimatedIds.has(`${item.btrainNo}-${item.ordkey}`))
+        .filter((item: any) => {
+          const status = String(item.arvlMsg2 || item.arvlMsg3 || '')
+          return (lineNames[String(item.subwayId)] ?? item.trainLineNm?.split(' ')[0]) === requestedLine
+            && Number(item.barvlDt || 0) <= 0
+            && !estimatedIds.has(`${item.btrainNo}-${item.ordkey}`)
+            && !status.includes(`${baseStation} 출발`)
+        })
         .map((item: any) => {
           const rawBound = String(item.updnLine ?? '')
           return {
