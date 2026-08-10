@@ -12,7 +12,10 @@ type Badge = { id: string; icon: string; name: string; description: string; cond
 
 const practiceTrain: TrainChoice = { station: '연습', line: '2호선', direction: '내선순환', lineColor: '#0e7a54', durationMs: 40_000, isPractice: true }
 const initialState: State = { screen: 'home', taps: 0, startedAt: 0, ...practiceTrain }
-const stations = stationCatalog as Station[]
+const realtimeSupportedLines = new Set(['1호선', '2호선', '3호선', '4호선', '5호선', '6호선', '7호선', '8호선', '9호선', '수인분당', '신분당', '경의중앙', '경춘', '경강', '서해선', '공항', 'GTX-A', '신림선', '우이신설'])
+const stations = (stationCatalog as Station[])
+  .map(station => ({ ...station, lines: station.lines.filter(line => realtimeSupportedLines.has(line)) }))
+  .filter(station => station.lines.length > 0)
 const lineOrder = ['1호선', '2호선', '3호선', '4호선', '5호선', '6호선', '7호선', '8호선', '9호선', '인천1호선', '인천2호선', '수인분당', '신분당', '경의중앙', '경춘', '경강', '서해선', '공항', 'GTX-A', '신림선', '우이신설', '김포골드라인', '의정부', '에버라인', '자기부상']
 const availableLines = lineOrder.filter(line => stations.some(station => station.lines.includes(line)))
 const lineColors: Record<string, string> = {
@@ -241,7 +244,7 @@ function App() {
         <button className="filter-scroll filter-scroll-right" onClick={() => lineFiltersRef.current?.scrollBy({ left: 220, behavior: 'smooth' })} aria-label="다음 호선 보기">›</button>
       </div>
       {!query && visibleRecentStations.length > 0 && <section className="recent"><h2>최근 찾은 역 · 최대 5개</h2><div className="recent-list">{visibleRecentStations.map(station => <button className="recent-chip" key={station.id} onClick={() => setSelectedStationId(station.id)}><span style={{ background: colorForLine(selectedLine === '전체' ? station.lines[0] : selectedLine) }} />{station.name}역</button>)}</div></section>}
-      {!selectedStation && <section className="station-list"><div className="station-list-heading"><h2>{query || selectedLine !== '전체' ? `검색 결과 · ${filteredStations.length}개` : `전체 수도권 역 · ${stations.length}개`}</h2><span>↕ 바를 드래그해 탐색</span></div><div className="station-results-scroll">{results.map(station => <button className="station-item" key={station.id} onClick={() => setSelectedStationId(station.id)}><span className="station-line" style={{ background: colorForLine(selectedLine === '전체' ? station.lines[0] : selectedLine) }} /> <span className="station-name"><b>{stationNameWithSuffix(station.name)}</b><small>{displayLines(station.lines)}</small></span><span className="chevron">›</span></button>)}{results.length === 0 && <div className="empty-state"><b>조건에 맞는 역이 없어요</b><p>역 이름이나 호선 필터를 바꿔보세요.</p><button onClick={() => { setQuery(''); setSelectedLine('전체') }}>필터 초기화</button></div>}</div></section>}
+      {!selectedStation && <section className="station-list"><div className="station-list-heading"><h2>{query || selectedLine !== '전체' ? `검색 결과 · ${filteredStations.length}개` : `실시간 지원 역 · ${stations.length}개`}</h2><span>↕ 바를 드래그해 탐색</span></div><div className="station-results-scroll">{results.map(station => <button className="station-item" key={station.id} onClick={() => setSelectedStationId(station.id)}><span className="station-line" style={{ background: colorForLine(selectedLine === '전체' ? station.lines[0] : selectedLine) }} /> <span className="station-name"><b>{stationNameWithSuffix(station.name)}</b><small>{displayLines(station.lines)}</small></span><span className="chevron">›</span></button>)}{results.length === 0 && <div className="empty-state"><b>조건에 맞는 역이 없어요</b><p>실시간 정보를 지원하는 역만 표시하고 있어요.</p><button onClick={() => { setQuery(''); setSelectedLine('전체') }}>필터 초기화</button></div>}</div></section>}
       {selectedStation && (() => {
         const chosenLine = selectedLine === '전체' ? selectedStation.lines[0] : selectedLine
         const hasAnyArrival = arrivals.length > 0 || statusOnlyArrivals.length > 0
